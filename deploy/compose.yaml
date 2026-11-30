@@ -1,0 +1,22 @@
+# Copy of /opt/docker/mailcheap/compose.yaml on payon. Secrets live in .env next to it (mode 600), never here.
+name: mailcheap
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+
+  app:
+    image: ghcr.io/incari/mailcheap:latest
+    restart: unless-stopped
+    env_file: .env
+    # payon's Tailscale DNS caches negative answers and breaks MailCheap's DNS checks.
+    dns: [1.1.1.1, 1.0.0.1]
+    ports:
+      - "127.0.0.1:3100:3000"
+    depends_on:
+      - mongo
+
+volumes:
+  mongo-data: {}

@@ -1,0 +1,110 @@
+name: Sync upstream and build image
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build and push even if upstream has no new commits
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths: [deploy/**, .github/workflows/**]
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+concurrency:
+  group: sync-build
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/incari/mailcheap
+  APP_URL: https://mailcheap.racana.dev
+  UPSTREAM: https://github.com/marclou/mailcheap.git
+
+jobs:
+  sync-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Merge upstream main
+        id: sync
+        run: |
+          before=$(git rev-parse HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch --no-tags upstream main
+          if ! git merge --no-edit upstream/main; then
+            echo "::error::Upstream conflicts with this fork. Resolve the merge by hand."
+            exit 1
+          fi
+          after=$(git rev-parse HEAD)
+          if [ "$before" != "$after" ]; then
+            git push origin HEAD:main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            if ! git diff --quiet "$before" "$after" -- .env.example; then
+              echo "env_changed=true" >> "$GITHUB_OUTPUT"
+              git diff "$before" "$after" -- .env.example > env-example.diff
+            fi
+          fi
+          echo "upstream=$(git rev-parse --short upstream/main)" >> "$GITHUB_OUTPUT"
+
+      - name: Open an issue when .env.example changes
+        if: steps.sync.outputs.env_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Upstream changed \`.env.example\` (upstream ${{ steps.sync.outputs.upstream }})."
+            echo "A new image is being built and the watcher on payon will deploy it."
+            echo "Check whether \`/opt/docker/mailcheap/.env\` needs new variables."
+            echo
+            echo '```diff'
+            cat env-example.diff
+            echo '```'
+          } > body.md
+          gh issue create --title "New .env variables upstream (${{ steps.sync.outputs.upstream }})" --body-file body.md
+
+      - name: Decide whether to build
+        id: decide
+        run: |
+          if [ "${{ steps.sync.outputs.changed }}" = "true" ] || [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.build }}" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.decide.outputs.build == 'true'
+
+      - uses: docker/login-action@v3
+        if: steps.decide.outputs.build == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        if: steps.decide.outputs.build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            APP_URL=${{ env.APP_URL }}
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ steps.sync.outputs.upstream }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/incari/mailcheap
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

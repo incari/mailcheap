@@ -61,6 +61,8 @@ jobs:
 
       - name: Open an issue when .env.example changes
         if: steps.sync.outputs.env_changed == 'true'
+        # A failed notice must never block the build.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,7 +75,8 @@ jobs:
             cat env-example.diff
             echo '```'
           } > body.md
-          gh issue create --title "New .env variables upstream (${{ steps.sync.outputs.upstream }})" --body-file body.md
+          # -R: with an "upstream" remote, gh would otherwise target marclou/mailcheap.
+          gh issue create -R "${{ github.repository }}" --title "New .env variables upstream (${{ steps.sync.outputs.upstream }})" --body-file body.md
 
       - name: Decide whether to build
         id: decide
